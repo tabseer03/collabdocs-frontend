@@ -32,3 +32,20 @@ export const shareDocument = async (id, data) => {
 
     return response.data;
 };
+
+export const getPermissions = async (documentId) => {
+    const response = await api.get(`/documents/${documentId}/permissions`);
+    return response.data;
+};
+
+export const updatePermission = async (documentId, userId, role) => {
+    const response = await api.patch(`/documents/${documentId}/permissions/${userId}`, { role });
+
+    return response.data;
+};
+
+export const removePermission = async (documentId, userId) => {
+    const response = await api.delete(`/documents/${documentId}/permissions/${userId}`);
+
+    return response.data;
+};

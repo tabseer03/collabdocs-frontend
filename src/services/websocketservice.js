@@ -57,3 +57,35 @@ export const sendEdit = (editMessage) => {
         body: JSON.stringify(editMessage),
     });
 };
+
+export function subscribeToPresence(documentId, callback) {
+    if (!client) return;
+
+    return client.subscribe(`/topic/presence/${documentId}`, (message) =>
+        callback(JSON.parse(message.body))
+    );
+}
+
+export function joinDocument(documentId, username) {
+    if (!client) return;
+
+    client.publish({
+        destination: "/app/presence/join",
+        body: JSON.stringify({
+            documentId,
+            username,
+        }),
+    });
+}
+
+export function leaveDocument(documentId, username) {
+    if (!client) return;
+
+    client.publish({
+        destination: "/app/presence/leave",
+        body: JSON.stringify({
+            documentId,
+            username,
+        }),
+    });
+}

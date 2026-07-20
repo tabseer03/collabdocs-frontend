@@ -1,7 +1,16 @@
 import { useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { Box, Button, CircularProgress, TextField, Typography } from "@mui/material";
+import {
+    Avatar,
+    AvatarGroup,
+    Box,
+    Button,
+    CircularProgress,
+    TextField,
+    Tooltip,
+    Typography,
+} from "@mui/material";
 import { useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Underline from "@tiptap/extension-underline";
@@ -11,11 +20,14 @@ import { getDocument, shareDocument, updateDocument } from "../api/documentApi";
 import EditorToolbar from "../components/editor/EditorToolbar.jsx";
 import {
     connectWebSocket,
-    disconnectWebSocket,
+    joinDocument,
+    leaveDocument,
     sendEdit,
     subscribeToDocument,
-} from "../services/websocketService";
+    subscribeToPresence,
+} from "../services/websocketservice";
 import ShareDialog from "../components/documents/ShareDialog.jsx";
+import { getCurrentUser } from "../api/authApi.js";
 
 function Editor() {
     const { id } = useParams();
@@ -28,12 +40,16 @@ function Editor() {
     const [shareOpen, setShareOpen] = useState(false);
     const wsTimeout = useRef(null);
     const applyingRemoteUpdate = useRef(false);
+    const [onlineUsers, setOnlineUsers] = useState([]);
+    const { data: currentUser } = useQuery({
+        queryKey: ["currentUser"],
+        queryFn: getCurrentUser,
+    });
 
     const editor = useEditor({
         extensions: [StarterKit, Underline],
 
         content: "",
-
         immediatelyRender: false,
 
         onUpdate: ({ editor }) => {
@@ -104,6 +120,10 @@ function Editor() {
     const autoSave = () => {
         if (!document) return;
 
+        if (document.permission === "VIEWER") {
+            return;
+        }
+
         setSaveStatus("Saving...");
 
         updateMutation.mutate(
@@ -131,15 +151,15 @@ function Editor() {
     };
 
     useEffect(() => {
-        if (!editor) return;
+        if (!editor || !currentUser) return;
 
-        let subscription;
+        let documentSubscription;
+        let presenceSubscription;
 
         connectWebSocket(() => {
-            subscription = subscribeToDocument(id, (message) => {
+            documentSubscription = subscribeToDocument(id, (message) => {
                 console.log("Received:", message);
 
-                // Ignore identical content
                 if (message.content === editor.getHTML()) {
                     return;
                 }
@@ -152,16 +172,21 @@ function Editor() {
                     applyingRemoteUpdate.current = false;
                 }, 0);
             });
+
+            presenceSubscription = subscribeToPresence(id, (message) => {
+                setOnlineUsers(message.users);
+            });
+
+            joinDocument(id, currentUser.username);
         });
 
         return () => {
-            clearTimeout(wsTimeout.current);
+            leaveDocument(id, currentUser.username);
 
-            subscription?.unsubscribe();
-
-            disconnectWebSocket();
+            presenceSubscription?.unsubscribe();
+            documentSubscription?.unsubscribe();
         };
-    }, [id, editor]);
+    }, [id, editor, currentUser]);
 
     useEffect(() => {
         if (!document || !editor || initialized.current) {
@@ -177,7 +202,17 @@ function Editor() {
     }, [document, editor]);
 
     useEffect(() => {
+        if (!editor || !document) return;
+
+        editor.setEditable(document.permission !== "VIEWER");
+    }, [editor, document]);
+
+    useEffect(() => {
         if (!document || !initialized.current) return;
+
+        if (document.permission === "VIEWER") {
+            return;
+        }
 
         setSaveStatus((prev) => (prev.startsWith("Unsaved") ? prev : "Unsaved changes"));
 
@@ -219,10 +254,25 @@ function Editor() {
                     },
                 }}
             >
+                <Box display="flex" alignItems="center" gap={1} mb={2}>
+                    <AvatarGroup max={4}>
+                        {onlineUsers.map((username) => (
+                            <Tooltip key={username} title={username}>
+                                <Avatar>{username.charAt(0).toUpperCase()}</Avatar>
+                            </Tooltip>
+                        ))}
+                    </AvatarGroup>
+
+                    <Typography variant="body2" color="text.secondary">
+                        {onlineUsers.length} online
+                    </Typography>
+                </Box>
                 <EditorToolbar editor={editor} />
-                <Button variant="outlined" onClick={() => setShareOpen(true)}>
-                    Share
-                </Button>
+                {document.permission === "OWNER" && (
+                    <Button variant="outlined" onClick={() => setShareOpen(true)}>
+                        Share
+                    </Button>
+                )}
                 <TextField
                     fullWidth
                     label="Title"
@@ -235,6 +285,7 @@ function Editor() {
             </Box>
             <ShareDialog
                 open={shareOpen}
+                documentId={id}
                 onClose={() => setShareOpen(false)}
                 onShare={handleShare}
             />
