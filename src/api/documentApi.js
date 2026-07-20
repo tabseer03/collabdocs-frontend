@@ -16,3 +16,8 @@ export async function createDocument(title) {
 export async function deleteDocument(id) {
     await api.delete(`/documents/${id}`);
 }
+
+export async function getDocument(id) {
+    const response = await api.get(`/documents/${id}`);
+    return response.data;
+}

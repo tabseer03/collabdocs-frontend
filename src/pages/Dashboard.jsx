@@ -1,9 +1,10 @@
 import { Button, Typography } from "@mui/material";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import MainLayout from "../components/layout/MainLayout";
 import DocumentList from "../components/documents/DocumentList";
-import { getDocuments } from "../api/documentApi";
+import { useNavigate } from "react-router-dom";
+import { createDocument, getDocuments } from "../api/documentApi";
 
 function Dashboard() {
     const {
@@ -13,6 +14,21 @@ function Dashboard() {
     } = useQuery({
         queryKey: ["documents"],
         queryFn: getDocuments,
+    });
+
+    const queryClient = useQueryClient();
+    const navigate = useNavigate();
+
+    const createMutation = useMutation({
+        mutationFn: createDocument,
+
+        onSuccess: (document) => {
+            queryClient.invalidateQueries({
+                queryKey: ["documents"],
+            });
+
+            navigate(`/documents/${document.id}`);
+        },
     });
 
     if (isLoading) return <h2>Loading...</h2>;
@@ -25,8 +41,13 @@ function Dashboard() {
                 My Documents
             </Typography>
 
-            <Button variant="contained" sx={{ mb: 4 }}>
-                New Document
+            <Button
+                variant="contained"
+                sx={{ mb: 4 }}
+                onClick={() => createMutation.mutate("Untitled Document")}
+                disabled={createMutation.isPending}
+            >
+                {createMutation.isPending ? "Creating..." : "New Document"}
             </Button>
 
             <DocumentList documents={documents} onOpen={(id) => console.log(id)} />
