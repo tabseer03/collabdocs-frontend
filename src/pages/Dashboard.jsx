@@ -50,7 +50,7 @@ function Dashboard() {
                 {createMutation.isPending ? "Creating..." : "New Document"}
             </Button>
 
-            <DocumentList documents={documents} onOpen={(id) => console.log(id)} />
+            <DocumentList documents={documents} onOpen={(id) => navigate(`/documents/${id}`)} />
         </MainLayout>
     );
 }
