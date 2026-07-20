@@ -1,14 +1,21 @@
 import { useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { Box, CircularProgress, TextField, Typography } from "@mui/material";
+import { Box, Button, CircularProgress, TextField, Typography } from "@mui/material";
 import { useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Underline from "@tiptap/extension-underline";
 import MainLayout from "../components/layout/MainLayout";
 import RichTextEditor from "../components/editor/RichTextEditor";
-import { getDocument, updateDocument } from "../api/documentApi";
+import { getDocument, shareDocument, updateDocument } from "../api/documentApi";
 import EditorToolbar from "../components/editor/EditorToolbar.jsx";
+import {
+    connectWebSocket,
+    disconnectWebSocket,
+    sendEdit,
+    subscribeToDocument,
+} from "../services/websocketService";
+import ShareDialog from "../components/documents/ShareDialog.jsx";
 
 function Editor() {
     const { id } = useParams();
@@ -18,6 +25,10 @@ function Editor() {
     const [saveStatus, setSaveStatus] = useState("Saved");
     const saveTimeout = useRef(null);
     const initialized = useRef(false);
+    const [shareOpen, setShareOpen] = useState(false);
+    const wsTimeout = useRef(null);
+    const applyingRemoteUpdate = useRef(false);
+
     const editor = useEditor({
         extensions: [StarterKit, Underline],
 
@@ -26,7 +37,23 @@ function Editor() {
         immediatelyRender: false,
 
         onUpdate: ({ editor }) => {
-            setContent(editor.getHTML());
+            if (applyingRemoteUpdate.current) {
+                return;
+            }
+
+            const html = editor.getHTML();
+
+            setContent(html);
+
+            clearTimeout(wsTimeout.current);
+
+            wsTimeout.current = setTimeout(() => {
+                sendEdit({
+                    documentId: id,
+                    content: html,
+                    version: 1,
+                });
+            }, 150);
         },
 
         editorProps: {
@@ -57,6 +84,23 @@ function Editor() {
         mutationFn: ({ id, data }) => updateDocument(id, data),
     });
 
+    const shareMutation = useMutation({
+        mutationFn: (data) => shareDocument(id, data),
+
+        onSuccess: () => {
+            alert("Document shared successfully");
+            setShareOpen(false);
+        },
+
+        onError: () => {
+            alert("Failed to share document");
+        },
+    });
+
+    const handleShare = (data) => {
+        shareMutation.mutate(data);
+    };
+
     const autoSave = () => {
         if (!document) return;
 
@@ -67,7 +111,7 @@ function Editor() {
                 id,
                 data: {
                     title,
-                    content,
+                    content: editor.getHTML(),
                 },
             },
             {
@@ -87,10 +131,40 @@ function Editor() {
     };
 
     useEffect(() => {
-        if (!document || !editor) return;
+        if (!editor) return;
 
-        if (title === document.title && content === (document.content || "")) {
-            initialized.current = true;
+        let subscription;
+
+        connectWebSocket(() => {
+            subscription = subscribeToDocument(id, (message) => {
+                console.log("Received:", message);
+
+                // Ignore identical content
+                if (message.content === editor.getHTML()) {
+                    return;
+                }
+
+                applyingRemoteUpdate.current = true;
+
+                editor.commands.setContent(message.content, false);
+
+                setTimeout(() => {
+                    applyingRemoteUpdate.current = false;
+                }, 0);
+            });
+        });
+
+        return () => {
+            clearTimeout(wsTimeout.current);
+
+            subscription?.unsubscribe();
+
+            disconnectWebSocket();
+        };
+    }, [id, editor]);
+
+    useEffect(() => {
+        if (!document || !editor || initialized.current) {
             return;
         }
 
@@ -146,6 +220,9 @@ function Editor() {
                 }}
             >
                 <EditorToolbar editor={editor} />
+                <Button variant="outlined" onClick={() => setShareOpen(true)}>
+                    Share
+                </Button>
                 <TextField
                     fullWidth
                     label="Title"
@@ -156,6 +233,11 @@ function Editor() {
 
                 <RichTextEditor editor={editor} />
             </Box>
+            <ShareDialog
+                open={shareOpen}
+                onClose={() => setShareOpen(false)}
+                onShare={handleShare}
+            />
         </MainLayout>
     );
 }

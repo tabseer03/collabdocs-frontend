@@ -26,3 +26,9 @@ export async function updateDocument(id, data) {
     const response = await api.put(`/documents/${id}`, data);
     return response.data;
 }
+
+export const shareDocument = async (id, data) => {
+    const response = await api.post(`/documents/${id}/share`, data);
+
+    return response.data;
+};
