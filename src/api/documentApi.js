@@ -21,3 +21,8 @@ export async function getDocument(id) {
     const response = await api.get(`/documents/${id}`);
     return response.data;
 }
+
+export async function updateDocument(id, data) {
+    const response = await api.put(`/documents/${id}`, data);
+    return response.data;
+}
