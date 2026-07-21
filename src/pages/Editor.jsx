@@ -20,14 +20,19 @@ import { getDocument, shareDocument, updateDocument } from "../api/documentApi";
 import EditorToolbar from "../components/editor/EditorToolbar.jsx";
 import {
     connectWebSocket,
+    getClient,
     joinDocument,
     leaveDocument,
+    sendCursor,
     sendEdit,
+    subscribeToCursor,
     subscribeToDocument,
     subscribeToPresence,
 } from "../services/websocketservice";
 import ShareDialog from "../components/documents/ShareDialog.jsx";
 import { getCurrentUser } from "../api/authApi.js";
+import { cursorPluginKey } from "../editor/CursorPlugin";
+import { CursorExtension } from "../editor/CursorExtension.js";
 
 function Editor() {
     const { id } = useParams();
@@ -47,7 +52,7 @@ function Editor() {
     });
 
     const editor = useEditor({
-        extensions: [StarterKit, Underline],
+        extensions: [StarterKit, Underline, CursorExtension],
 
         content: "",
         immediatelyRender: false,
@@ -85,6 +90,13 @@ function Editor() {
             },
         },
     });
+
+    useEffect(() => {
+        if (!editor) return;
+
+        console.log(editor.state.plugins);
+    }, [editor]);
+
     const {
         data: document,
         isLoading,
@@ -155,11 +167,10 @@ function Editor() {
 
         let documentSubscription;
         let presenceSubscription;
+        let cursorSubscription;
 
         connectWebSocket(() => {
             documentSubscription = subscribeToDocument(id, (message) => {
-                console.log("Received:", message);
-
                 if (message.content === editor.getHTML()) {
                     return;
                 }
@@ -177,6 +188,14 @@ function Editor() {
                 setOnlineUsers(message.users);
             });
 
+            cursorSubscription = subscribeToCursor(id, (message) => {
+                if (message.username === currentUser.username) {
+                    return;
+                }
+
+                editor.view.dispatch(editor.state.tr.setMeta(cursorPluginKey, message));
+            });
+
             joinDocument(id, currentUser.username);
         });
 
@@ -185,6 +204,7 @@ function Editor() {
 
             presenceSubscription?.unsubscribe();
             documentSubscription?.unsubscribe();
+            cursorSubscription?.unsubscribe();
         };
     }, [id, editor, currentUser]);
 
@@ -224,6 +244,33 @@ function Editor() {
 
         return () => clearTimeout(saveTimeout.current);
     }, [title, content, document]);
+
+    useEffect(() => {
+        if (!editor || !currentUser) return;
+
+        const handleSelectionUpdate = () => {
+            const client = getClient();
+
+            if (!client || !client.connected) {
+                return;
+            }
+
+            const { from, to } = editor.state.selection;
+
+            sendCursor({
+                documentId: id,
+                username: currentUser.username,
+                from,
+                to,
+            });
+        };
+
+        editor.on("selectionUpdate", handleSelectionUpdate);
+
+        return () => {
+            editor.off("selectionUpdate", handleSelectionUpdate);
+        };
+    }, [editor, id, currentUser]);
 
     if (isLoading) {
         return (

@@ -3,31 +3,37 @@ import SockJS from "sockjs-client/dist/sockjs";
 
 let client = null;
 
+let connecting = false;
+
 export const connectWebSocket = (onConnect) => {
+    if (client?.connected) {
+        onConnect?.();
+        return;
+    }
+
+    if (connecting) {
+        return;
+    }
+
+    connecting = true;
+
     client = new Client({
         webSocketFactory: () => new SockJS("http://localhost:8080/ws"),
 
         reconnectDelay: 5000,
 
-        debug: (str) => {
-            console.log(str);
-        },
+        debug: console.log,
 
         onConnect: () => {
-            console.log("✅ WebSocket Connected");
-
-            if (onConnect) {
-                onConnect();
-            }
+            connecting = false;
+            onConnect?.();
         },
 
         onDisconnect: () => {
-            console.log("❌ WebSocket Disconnected");
+            connecting = false;
         },
 
-        onStompError: (frame) => {
-            console.error("STOMP Error", frame);
-        },
+        onStompError: console.error,
     });
 
     client.activate();
@@ -87,5 +93,33 @@ export function leaveDocument(documentId, username) {
             documentId,
             username,
         }),
+    });
+}
+
+export function sendCursor(message) {
+    if (!client) return;
+
+    console.log("Sending cursor:", message);
+    console.log("Publishing with client", client);
+    client.publish({
+        destination: "/app/cursor",
+        body: JSON.stringify(message),
+    });
+}
+
+export function subscribeToCursor(documentId, callback) {
+    console.log("subscribeToCursor called");
+    console.log("Client object", client);
+    if (!client) {
+        console.log("client is null");
+        return;
+    }
+
+    console.log("client.connected =", client.connected);
+
+    return client.subscribe(`/topic/cursor/${documentId}`, (message) => {
+        console.log("Cursor callback fired");
+
+        callback(JSON.parse(message.body));
     });
 }
