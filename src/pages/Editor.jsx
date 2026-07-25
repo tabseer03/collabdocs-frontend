@@ -168,20 +168,27 @@ function Editor() {
         let documentSubscription;
         let presenceSubscription;
         let cursorSubscription;
-
+        console.log("EDITOR EFFECT RUNNING");
         connectWebSocket(() => {
             documentSubscription = subscribeToDocument(id, (message) => {
                 if (message.content === editor.getHTML()) {
                     return;
                 }
 
+                const { from, to } = editor.state.selection;
+
                 applyingRemoteUpdate.current = true;
 
-                editor.commands.setContent(message.content, false);
+                editor.commands.setContent(message.content);
 
-                setTimeout(() => {
-                    applyingRemoteUpdate.current = false;
-                }, 0);
+                editor.commands.setTextSelection({
+                    from: Math.min(from, editor.state.doc.content.size),
+                    to: Math.min(to, editor.state.doc.content.size),
+                });
+
+                setContent(message.content);
+
+                applyingRemoteUpdate.current = false;
             });
 
             presenceSubscription = subscribeToPresence(id, (message) => {

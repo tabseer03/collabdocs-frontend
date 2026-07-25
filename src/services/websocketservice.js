@@ -48,9 +48,17 @@ export const disconnectWebSocket = () => {
 export const getClient = () => client;
 
 export const subscribeToDocument = (documentId, callback) => {
-    if (!client || !client.connected) return;
+    console.log("SUBSCRIBING TO", documentId);
+
+    if (!client || !client.connected) {
+        console.log("CLIENT NOT CONNECTED");
+        return;
+    }
 
     return client.subscribe(`/topic/document/${documentId}`, (message) => {
+        console.log("DOCUMENT MESSAGE RECEIVED");
+        console.log(message.body);
+
         callback(JSON.parse(message.body));
     });
 };
