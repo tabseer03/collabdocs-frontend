@@ -1,5 +1,5 @@
 import { useParams } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import {
     Avatar,
@@ -40,12 +40,17 @@ function Editor() {
     const [title, setTitle] = useState("");
     const [content, setContent] = useState("");
     const [saveStatus, setSaveStatus] = useState("Saved");
+    const [shareOpen, setShareOpen] = useState(false);
+    const [onlineUsers, setOnlineUsers] = useState([]);
+
     const saveTimeout = useRef(null);
     const initialized = useRef(false);
-    const [shareOpen, setShareOpen] = useState(false);
-    const wsTimeout = useRef(null);
     const applyingRemoteUpdate = useRef(false);
-    const [onlineUsers, setOnlineUsers] = useState([]);
+
+    // RGA CRDT State
+    const logicalClock = useRef(0);
+    const rgaNodeMap = useRef(["HEAD"]); // Maps text indices to CRDT Node IDs
+
     const { data: currentUser } = useQuery({
         queryKey: ["currentUser"],
         queryFn: getCurrentUser,
@@ -53,28 +58,72 @@ function Editor() {
 
     const editor = useEditor({
         extensions: [StarterKit, Underline, CursorExtension],
-
         content: "",
         immediatelyRender: false,
 
-        onUpdate: ({ editor }) => {
-            if (applyingRemoteUpdate.current) {
-                return;
-            }
+        onUpdate: ({ editor, transaction }) => {
+            if (applyingRemoteUpdate.current || !currentUser) return;
 
             const html = editor.getHTML();
-
             setContent(html);
 
-            clearTimeout(wsTimeout.current);
+            const siteId = currentUser.username;
 
-            wsTimeout.current = setTimeout(() => {
-                sendEdit({
-                    documentId: id,
-                    content: html,
-                    version: 1,
-                });
-            }, 150);
+            // Process Tiptap transaction steps into CRDT operations
+            transaction.steps.forEach((step) => {
+                if (step.slice) {
+                    const position = step.from;
+                    const deleteCount = step.to - step.from;
+
+                    // 1. Handle Deletions
+                    if (deleteCount > 0) {
+                        for (let i = 0; i < deleteCount; i++) {
+                            const nodeIdToDelete = rgaNodeMap.current[position + 1];
+                            if (nodeIdToDelete) {
+                                logicalClock.current += 1;
+                                sendEdit({
+                                    documentId: id,
+                                    type: "DELETE",
+                                    nodeId: nodeIdToDelete,
+                                    originId: null,
+                                    value: "",
+                                    timestamp: logicalClock.current,
+                                    siteId: siteId,
+                                });
+                                // Remove from local node map
+                                rgaNodeMap.current.splice(position + 1, 1);
+                            }
+                        }
+                    }
+
+                    // 2. Handle Insertions
+                    // Note: textBetween extracts plain text. For rich text CRDT,
+                    // this requires a deeper ProseMirror JSON schema mapping.
+                    const insertedText = step.slice.content.textBetween(0, step.slice.content.size);
+                    if (insertedText) {
+                        let originId = rgaNodeMap.current[position] || "HEAD";
+
+                        for (let i = 0; i < insertedText.length; i++) {
+                            logicalClock.current += 1;
+                            const newNodeId = `${siteId}:${logicalClock.current}`;
+
+                            sendEdit({
+                                documentId: id,
+                                type: "INSERT",
+                                nodeId: newNodeId,
+                                originId: originId,
+                                value: insertedText[i],
+                                timestamp: logicalClock.current,
+                                siteId: siteId,
+                            });
+
+                            // Update local node map and shift origin for subsequent characters
+                            rgaNodeMap.current.splice(position + i + 1, 0, newNodeId);
+                            originId = newNodeId;
+                        }
+                    }
+                }
+            });
         },
 
         editorProps: {
@@ -91,12 +140,6 @@ function Editor() {
         },
     });
 
-    useEffect(() => {
-        if (!editor) return;
-
-        console.log(editor.state.plugins);
-    }, [editor]);
-
     const {
         data: document,
         isLoading,
@@ -106,20 +149,16 @@ function Editor() {
         queryFn: () => getDocument(id),
     });
 
-    const queryClient = useQueryClient();
-
     const updateMutation = useMutation({
         mutationFn: ({ id, data }) => updateDocument(id, data),
     });
 
     const shareMutation = useMutation({
         mutationFn: (data) => shareDocument(id, data),
-
         onSuccess: () => {
             alert("Document shared successfully");
             setShareOpen(false);
         },
-
         onError: () => {
             alert("Failed to share document");
         },
@@ -130,14 +169,9 @@ function Editor() {
     };
 
     const autoSave = () => {
-        if (!document) return;
-
-        if (document.permission === "VIEWER") {
-            return;
-        }
+        if (!document || document.permission === "VIEWER") return;
 
         setSaveStatus("Saving...");
-
         updateMutation.mutate(
             {
                 id,
@@ -155,13 +189,12 @@ function Editor() {
                         })}`
                     );
                 },
-                onError: () => {
-                    setSaveStatus("Save failed");
-                },
+                onError: () => setSaveStatus("Save failed"),
             }
         );
     };
 
+    // WebSocket Subscriptions
     useEffect(() => {
         if (!editor || !currentUser) return;
 
@@ -171,17 +204,34 @@ function Editor() {
 
         connectWebSocket(() => {
             documentSubscription = subscribeToDocument(id, (message) => {
-                if (message.content === editor.getHTML()) {
-                    return;
-                }
+                // Ignore our own CRDT reflections
+                if (message.siteId === currentUser.username) return;
 
                 applyingRemoteUpdate.current = true;
 
-                editor.commands.setContent(message.content, false);
+                // Sync logical clock
+                logicalClock.current = Math.max(logicalClock.current, message.timestamp) + 1;
 
+                if (message.type === "INSERT") {
+                    const originIndex = rgaNodeMap.current.indexOf(message.originId);
+                    if (originIndex !== -1) {
+                        rgaNodeMap.current.splice(originIndex + 1, 0, message.nodeId);
+                        editor.commands.insertContentAt(originIndex, message.value);
+                    }
+                } else if (message.type === "DELETE") {
+                    const nodeIndex = rgaNodeMap.current.indexOf(message.nodeId);
+                    if (nodeIndex !== -1) {
+                        rgaNodeMap.current.splice(nodeIndex, 1);
+                        // ProseMirror indices are 1-based internally relative to the node,
+                        // but insertContentAt uses 0-based relative positions.
+                        editor.commands.deleteRange({ from: nodeIndex - 1, to: nodeIndex });
+                    }
+                }
+
+                // Yield to event loop to allow Tiptap to settle before releasing the lock
                 setTimeout(() => {
                     applyingRemoteUpdate.current = false;
-                }, 0);
+                }, 10);
             });
 
             presenceSubscription = subscribeToPresence(id, (message) => {
@@ -189,10 +239,7 @@ function Editor() {
             });
 
             cursorSubscription = subscribeToCursor(id, (message) => {
-                if (message.username === currentUser.username) {
-                    return;
-                }
-
+                if (message.username === currentUser.username) return;
                 editor.view.dispatch(editor.state.tr.setMeta(cursorPluginKey, message));
             });
 
@@ -201,41 +248,41 @@ function Editor() {
 
         return () => {
             leaveDocument(id, currentUser.username);
-
             presenceSubscription?.unsubscribe();
             documentSubscription?.unsubscribe();
             cursorSubscription?.unsubscribe();
         };
     }, [id, editor, currentUser]);
 
+    // Initial Data Load
     useEffect(() => {
-        if (!document || !editor || initialized.current) {
-            return;
-        }
+        if (!document || !editor || initialized.current) return;
 
         setTitle(document.title);
-        setContent(document.content || "");
+        const initialText = document.content || "";
+        setContent(initialText);
+        editor.commands.setContent(initialText, false);
 
-        editor.commands.setContent(document.content || "", false);
+        // Map initial content to baseline nodes
+        rgaNodeMap.current = ["HEAD"];
+        for (let i = 0; i < initialText.length; i++) {
+            rgaNodeMap.current.push(`SERVER:INIT:${i}`);
+        }
 
         initialized.current = true;
     }, [document, editor]);
 
+    // Permissions
     useEffect(() => {
         if (!editor || !document) return;
-
         editor.setEditable(document.permission !== "VIEWER");
     }, [editor, document]);
 
+    // Auto-Save Trigger
     useEffect(() => {
-        if (!document || !initialized.current) return;
-
-        if (document.permission === "VIEWER") {
-            return;
-        }
+        if (!document || !initialized.current || document.permission === "VIEWER") return;
 
         setSaveStatus((prev) => (prev.startsWith("Unsaved") ? prev : "Unsaved changes"));
-
         clearTimeout(saveTimeout.current);
 
         saveTimeout.current = setTimeout(() => {
@@ -245,18 +292,15 @@ function Editor() {
         return () => clearTimeout(saveTimeout.current);
     }, [title, content, document]);
 
+    // Cursor Tracking
     useEffect(() => {
         if (!editor || !currentUser) return;
 
         const handleSelectionUpdate = () => {
             const client = getClient();
-
-            if (!client || !client.connected) {
-                return;
-            }
+            if (!client || !client.connected) return;
 
             const { from, to } = editor.state.selection;
-
             sendCursor({
                 documentId: id,
                 username: currentUser.username,
@@ -266,7 +310,6 @@ function Editor() {
         };
 
         editor.on("selectionUpdate", handleSelectionUpdate);
-
         return () => {
             editor.off("selectionUpdate", handleSelectionUpdate);
         };
@@ -315,21 +358,25 @@ function Editor() {
                     </Typography>
                 </Box>
                 <EditorToolbar editor={editor} />
+
                 {document.permission === "OWNER" && (
-                    <Button variant="outlined" onClick={() => setShareOpen(true)}>
+                    <Button variant="outlined" onClick={() => setShareOpen(true)} sx={{ mb: 2 }}>
                         Share
                     </Button>
                 )}
+
                 <TextField
                     fullWidth
                     label="Title"
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
                     sx={{ mb: 3 }}
+                    disabled={document.permission === "VIEWER"}
                 />
 
                 <RichTextEditor editor={editor} />
             </Box>
+
             <ShareDialog
                 open={shareOpen}
                 documentId={id}
